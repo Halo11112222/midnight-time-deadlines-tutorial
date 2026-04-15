@@ -1,0 +1,17 @@
+{
+  "name": "midnight-time-deadlines-tutorial",
+  "version": "1.0.0",
+  "description": "Tutorial: Time and Deadlines in Compact — Block Time, Counters & the Uint<16> Problem",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "typescript": "^5.4.0",
+    "vitest": "^1.6.0"
+  },
+  "keywords": ["midnight", "compact", "time", "deadlines", "counter", "zk-proofs"],
+  "license": "MIT"
+}

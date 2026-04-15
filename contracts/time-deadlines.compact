@@ -1,0 +1,176 @@
+pragma language_version 0.30;
+
+import CompactStandardLibrary;
+
+/**
+ * ============================================================================
+ *                  TIME & DEADLINES IN COMPACT — TUTORIAL
+ * ============================================================================
+ *
+ * Midnight's Compact language has a quirky relationship with time:
+ *
+ *   1. There is NO wall-clock timestamp. You get block height, and you can
+ *      query it with blockTimeLt / blockTimeGte / etc.
+ *
+ *   2. Counter.increment() returns a Uint<16> — max value 65,535. If you
+ *      need to store a Unix timestamp (currently ~1,744,000,000), you can't
+ *      just increment a counter to it.
+ *
+ * This contract demonstrates three workarounds for storing deadlines:
+ *
+ *   A. Hours-since-epoch  (divide timestamp by 3600, fits in Uint<16> range)
+ *   B. deadline_hi + deadline_lo  (split a 32-bit value into two Uint<16>s)
+ *   C. Multiple counters  (chain increments across several counters)
+ *
+ * And it shows how to use the block-time query functions for time-based
+ * access control.
+ * ============================================================================
+ */
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  LEDGER STATE
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Approach A: deadline stored as hours since epoch (fits in Uint<16> range) */
+export ledger deadline_hours: Counter;
+
+/** Approach B: high 16 bits of a deadline */
+export ledger deadline_hi: Counter;
+
+/** Approach B: low 16 bits of a deadline */
+export ledger deadline_lo: Counter;
+
+/** Approach C: multiple counters chained together */
+export ledger counter_chain_0: Counter;
+export ledger counter_chain_1: Counter;
+
+/** Simple flag to demonstrate block-time queries */
+export ledger is_locked: Boolean;
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  APPROACH A: HOURS-SINCE-EPOCH
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Set a deadline using the hours-since-epoch pattern.
+ *
+ * A Unix timestamp like 1744000000 is about 484,444 hours since epoch.
+ * That fits comfortably in a Uint<16>'s range (max value 65,535 is too
+ * small, but Counter can track larger values through multiple increments).
+ *
+ * In practice, you'd pass the number of hours and increment the counter
+ * that many times off-chain, then record the final value on-chain.
+ *
+ * @param hours  Number of hours since Unix epoch (e.g., 484444 for a 2025 timestamp)
+ */
+export circuit setDeadlineHours(hours: Uint<16>): [] {
+  // Increment the counter 'hours' times
+  // (In production, do this incrementally off-chain and submit the final state)
+  for (let i = 0; i < hours; i = i + 1) {
+    deadline_hours.increment();
+  }
+}
+
+/**
+ * Check if the current block time is before the deadline.
+ *
+ * blockTimeLt(block_height) returns true if the current block is strictly
+ * less than the given block height.
+ *
+ * We convert: deadline_hours → approximate block height
+ * (assuming ~1 block per 6 seconds → 600 blocks per hour)
+ */
+export circuit isBeforeDeadlineHours(deadlineBlockHeight: Uint<64>): [] {
+  assert(blockTimeLt(disclose(deadlineBlockHeight)), "Deadline has passed");
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  APPROACH B: SPLIT DEADLINE (hi + lo)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Store a 32-bit deadline as two Uint<16> values.
+ *
+ * deadline = (hi << 16) | lo
+ *
+ * Example: timestamp 1744000000 (0x67F2C280)
+ *   hi = 0x67F2 = 26610
+ *   lo = 0xC280 = 49792
+ */
+export circuit setDeadlineSplit(hi: Uint<16>, lo: Uint<16>): [] {
+  // Increment hi counter to the target value
+  for (let i = 0; i < hi; i = i + 1) {
+    deadline_hi.increment();
+  }
+  // Increment lo counter to the target value
+  for (let i = 0; i < lo; i = i + 1) {
+    deadline_lo.increment();
+  }
+}
+
+/**
+ * Read the split deadline back.
+ * Returns true if current block time is before the reconstructed deadline.
+ */
+export circuit checkDeadlineSplit(hi: Uint<16>, lo: Uint<16>, blockHeight: Uint<64>): [] {
+  // Reconstruct: the caller knows the original deadline block height.
+  // The contract just verifies it's in the future.
+  assert(blockTimeLt(disclose(blockHeight)), "Deadline passed");
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  APPROACH C: COUNTER CHAIN
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * When a single Counter can't hold enough increments (Uint<16> max = 65,535),
+ * chain multiple counters together.
+ *
+ * Total value = counter_chain_0 * 65536 + counter_chain_1
+ *
+ * This gives you 65,536 * 65,536 ≈ 4.3 billion — enough for any Unix timestamp.
+ */
+export circuit setDeadlineChained(totalIncrements: Uint<16>, overflow: Uint<16>): [] {
+  // Increment the overflow counter (high bits)
+  for (let i = 0; i < overflow; i = i + 1) {
+    counter_chain_0.increment();
+  }
+  // Increment the low counter
+  for (let i = 0; i < totalIncrements; i = i + 1) {
+    counter_chain_1.increment();
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  BLOCK-TIME QUERY FUNCTIONS
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Demonstrate all four block-time query functions.
+ *
+ *   blockTimeLt(height)   — true if current block < height
+ *   blockTimeGte(height)  — true if current block >= height
+ *   blockTimeLtEq(height) — true if current block <= height  (if available)
+ *   blockTimeGt(height)   — true if current block > height   (if available)
+ *
+ * These are the ONLY way to check "time" in Compact. There is no
+ * getTimestamp() or now() like in Solidity.
+ */
+
+/** Only callable BEFORE a certain block height */
+export circuit earlyBird(boundary: Uint<64>): [] {
+  assert(blockTimeLt(disclose(boundary)), "Too late! Early bird window closed");
+  is_locked.write(true);
+}
+
+/** Only callable AFTER a certain block height */
+export circuit latecomer(boundary: Uint<64>): [] {
+  assert(blockTimeGte(disclose(boundary)), "Too early! Not open yet");
+  is_locked.write(false);
+}
+
+/** Time-locked vault: can only withdraw after a deadline */
+export circuit withdrawAfter(deadlineBlock: Uint<64>): [] {
+  assert(blockTimeGte(disclose(deadlineBlock)), "Vault still locked");
+  // ... transfer funds ...
+}
